@@ -75,7 +75,10 @@ class RecordingService : Service() {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, "RECY_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4")
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Recy")
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Recy")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
             }
             outputUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("Could not create output video")
@@ -147,6 +150,15 @@ class RecordingService : Service() {
         projection = null
         try { outputDescriptor?.close() } catch (_: Exception) { }
         outputDescriptor = null
+        val savedUri = outputUri
+        if (savedUri != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                    contentResolver.update(savedUri, publish, null, null)
+                }
+            } catch (_: Exception) { }
+        }
         outputUri = null
         isPaused = false
         stopForeground(STOP_FOREGROUND_REMOVE)
