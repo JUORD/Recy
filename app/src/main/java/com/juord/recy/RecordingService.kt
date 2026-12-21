@@ -30,6 +30,8 @@ class RecordingService : Service() {
     private var outputUri: Uri? = null
     private var outputDescriptor: ParcelFileDescriptor? = null
     private var isPaused = false
+    private var recorderStarted = false
+    private var stopping = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -55,22 +57,31 @@ class RecordingService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startCapture(code, data)
+                startCapture(code, data, intent)
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun startCapture(resultCode: Int, data: Intent) {
+    private fun startCapture(resultCode: Int, data: Intent, config: Intent) {
         try {
+            stopping = false
+            recorderStarted = false
+            val targetHeight = config.getIntExtra(EXTRA_HEIGHT, 720).coerceIn(480, 1080)
+            val frameRate = config.getIntExtra(EXTRA_FPS, 30).coerceIn(24, 60)
+            val bitRate = config.getIntExtra(EXTRA_BITRATE, 4_000_000).coerceIn(1_000_000, 12_000_000)
+            val recordAudio = config.getBooleanExtra(EXTRA_AUDIO, true)
+
             val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(resultCode, data)
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
             (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
-            val width = metrics.widthPixels and 1.inv()
-            val height = metrics.heightPixels and 1.inv()
-            val density = metrics.densityDpi
+            val scale = minOf(1f, targetHeight.toFloat() / metrics.heightPixels.toFloat())
+            var width = (metrics.widthPixels * scale).toInt() and 1.inv()
+            var height = (metrics.heightPixels * scale).toInt() and 1.inv()
+            width = width.coerceAtLeast(2)
+            height = height.coerceAtLeast(2)
 
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, "RECY_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4")
@@ -90,17 +101,19 @@ class RecordingService : Service() {
                 MediaRecorder()
             }
             recorder?.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
+                if (recordAudio) setAudioSource(MediaRecorder.AudioSource.MIC)
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setOutputFile(outputDescriptor!!.fileDescriptor)
-                setVideoSize(width.coerceAtLeast(2), height.coerceAtLeast(2))
+                setVideoSize(width, height)
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                setVideoEncodingBitRate(6_000_000)
-                setVideoFrameRate(30)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(128_000)
-                setAudioSamplingRate(44_100)
+                setVideoEncodingBitRate(bitRate)
+                setVideoFrameRate(frameRate)
+                if (recordAudio) {
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioEncodingBitRate(96_000)
+                    setAudioSamplingRate(44_100)
+                }
                 prepare()
             }
             projection?.registerCallback(object : MediaProjection.Callback() {
@@ -109,19 +122,20 @@ class RecordingService : Service() {
                 }
             }, null)
             virtualDisplay = projection?.createVirtualDisplay(
-                "RecyScreenCapture", width, height, density,
+                "RecyScreenCapture", width, height, metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 recorder?.surface, null, null
             )
             recorder?.start()
-            updateNotification("Recording screen • Microphone on")
-        } catch (error: Exception) {
+            recorderStarted = true
+            updateNotification("Recording • ${height}p • ${frameRate} FPS")
+        } catch (_: Exception) {
             stopRecording()
         }
     }
 
     private fun pauseRecording() {
-        if (Build.VERSION.SDK_INT >= 24 && !isPaused) {
+        if (Build.VERSION.SDK_INT >= 24 && !isPaused && recorderStarted) {
             try {
                 recorder?.pause()
                 isPaused = true
@@ -131,35 +145,43 @@ class RecordingService : Service() {
     }
 
     private fun resumeRecording() {
-        if (Build.VERSION.SDK_INT >= 24 && isPaused) {
+        if (Build.VERSION.SDK_INT >= 24 && isPaused && recorderStarted) {
             try {
                 recorder?.resume()
                 isPaused = false
-                updateNotification("Recording screen • Microphone on")
+                updateNotification("Recording resumed")
             } catch (_: Exception) { }
         }
     }
 
     private fun stopRecording() {
-        try { recorder?.stop() } catch (_: Exception) { }
+        if (stopping) return
+        stopping = true
+        val wasStarted = recorderStarted
+        try { if (wasStarted) recorder?.stop() } catch (_: Exception) { }
         try { virtualDisplay?.release() } catch (_: Exception) { }
         try { recorder?.reset(); recorder?.release() } catch (_: Exception) { }
-        try { projection?.stop() } catch (_: Exception) { }
         recorder = null
         virtualDisplay = null
+        try { projection?.stop() } catch (_: Exception) { }
         projection = null
         try { outputDescriptor?.close() } catch (_: Exception) { }
         outputDescriptor = null
         val savedUri = outputUri
         if (savedUri != null) {
             try {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                    contentResolver.update(savedUri, publish, null, null)
+                if (wasStarted) {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                        contentResolver.update(savedUri, publish, null, null)
+                    }
+                } else {
+                    contentResolver.delete(savedUri, null, null)
                 }
             } catch (_: Exception) { }
         }
         outputUri = null
+        recorderStarted = false
         isPaused = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -192,7 +214,7 @@ class RecordingService : Service() {
     }
 
     override fun onDestroy() {
-        if (recorder != null || projection != null) stopRecording()
+        if (!stopping && (recorder != null || projection != null)) stopRecording()
         super.onDestroy()
     }
 
@@ -203,6 +225,10 @@ class RecordingService : Service() {
         const val ACTION_RESUME = "com.juord.recy.RESUME"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "result_data"
+        const val EXTRA_HEIGHT = "record_height"
+        const val EXTRA_FPS = "record_fps"
+        const val EXTRA_BITRATE = "record_bitrate"
+        const val EXTRA_AUDIO = "record_audio"
         private const val NOTIFICATION_ID = 41
     }
 }
