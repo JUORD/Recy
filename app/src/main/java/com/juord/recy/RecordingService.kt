@@ -67,10 +67,12 @@ class RecordingService : Service() {
         try {
             stopping = false
             recorderStarted = false
-            val targetHeight = config.getIntExtra(EXTRA_HEIGHT, 720).coerceIn(480, 1080)
-            val frameRate = config.getIntExtra(EXTRA_FPS, 30).coerceIn(24, 60)
+            val targetHeight = config.getIntExtra(EXTRA_HEIGHT, 480).coerceIn(360, 1080)
+            val frameRate = config.getIntExtra(EXTRA_FPS, 30).coerceIn(15, 60)
             val bitRate = config.getIntExtra(EXTRA_BITRATE, 4_000_000).coerceIn(1_000_000, 12_000_000)
             val recordAudio = config.getBooleanExtra(EXTRA_AUDIO, true)
+            val audioBitRate = config.getIntExtra(EXTRA_AUDIO_BITRATE, 64_000).coerceIn(64_000, 192_000)
+            val audioSampleRate = config.getIntExtra(EXTRA_AUDIO_SAMPLE_RATE, 22_050).coerceIn(22_050, 48_000)
 
             val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(resultCode, data)
@@ -112,8 +114,8 @@ class RecordingService : Service() {
                 setVideoFrameRate(frameRate)
                 if (recordAudio) {
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setAudioEncodingBitRate(96_000)
-                    setAudioSamplingRate(44_100)
+                    setAudioEncodingBitRate(audioBitRate)
+                    setAudioSamplingRate(audioSampleRate)
                 }
                 prepare()
             }
@@ -230,6 +232,8 @@ class RecordingService : Service() {
         const val EXTRA_FPS = "record_fps"
         const val EXTRA_BITRATE = "record_bitrate"
         const val EXTRA_AUDIO = "record_audio"
+        const val EXTRA_AUDIO_BITRATE = "record_audio_bitrate"
+        const val EXTRA_AUDIO_SAMPLE_RATE = "record_audio_sample_rate"
         private const val NOTIFICATION_ID = 41
     }
 }
