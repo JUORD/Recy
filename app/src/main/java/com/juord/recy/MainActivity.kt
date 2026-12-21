@@ -27,16 +27,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -221,10 +216,8 @@ private fun RecyApp(
                         Text("RECY", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                         Text("Screen Recorder", color = Muted, fontSize = 13.sp)
                     }
-                    Icon(
-                        Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        tint = Color.White,
+                    Text(
+                        "⚙", color = Color.White, fontSize = 26.sp,
                         modifier = Modifier.size(28.dp).clickable { showSettings = true }
                     )
                 }
@@ -240,7 +233,7 @@ private fun RecyApp(
                         modifier = Modifier.size(82.dp).background(Accent, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(42.dp))
+                        Text("REC", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(12.dp))
                     Text(
@@ -261,7 +254,7 @@ private fun RecyApp(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Folder, contentDescription = null, tint = Accent)
+                    Text("▣", color = Accent, fontSize = 22.sp)
                     Text("  Recordings", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     Text("${recordings.size} videos", color = Muted, fontSize = 12.sp)
