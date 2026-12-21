@@ -1,15 +1,18 @@
 package com.juord.recy
 
 import android.Manifest
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,9 +49,12 @@ private val Panel = Color(0xFF1B1D22)
 private val Accent = Color(0xFFFF4545)
 private val Muted = Color(0xFF9A9DA6)
 
+data class RecordingItem(val uri: android.net.Uri, val name: String, val duration: Long, val size: Long)
+
 class MainActivity : ComponentActivity() {
     private var recording by mutableStateOf(false)
     private var paused by mutableStateOf(false)
+    private var recordings by mutableStateOf<List<RecordingItem>>(emptyList())
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -65,9 +73,7 @@ class MainActivity : ComponentActivity() {
 
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) requestScreenCapture()
-    }
+    ) { _ -> requestScreenCapture() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,14 +81,61 @@ class MainActivity : ComponentActivity() {
             RecyApp(
                 recording = recording,
                 paused = paused,
-                onStart = {
-                    audioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                },
+                recordings = recordings,
+                onStart = { audioPermission.launch(Manifest.permission.RECORD_AUDIO) },
                 onPause = { sendRecorderAction(RecordingService.ACTION_PAUSE); paused = true },
                 onResume = { sendRecorderAction(RecordingService.ACTION_RESUME); paused = false },
-                onStop = { sendRecorderAction(RecordingService.ACTION_STOP); recording = false; paused = false }
+                onStop = { sendRecorderAction(RecordingService.ACTION_STOP); recording = false; paused = false },
+                onOpenRecording = { openRecording(it) }
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        loadRecordings()
+    }
+
+    private fun loadRecordings() {
+        val result = mutableListOf<RecordingItem>()
+        val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.SIZE
+        )
+        val selection = if (Build.VERSION.SDK_INT >= 29) "${MediaStore.Video.Media.RELATIVE_PATH} = ?" else null
+        val selectionArgs = if (Build.VERSION.SDK_INT >= 29) arrayOf("Movies/Recy/") else null
+        try {
+            contentResolver.query(
+                collection, projection, selection, selectionArgs,
+                "${MediaStore.Video.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idColumn)
+                    result += RecordingItem(
+                        ContentUris.withAppendedId(collection, id),
+                        cursor.getString(nameColumn) ?: "Recording",
+                        cursor.getLong(durationColumn),
+                        cursor.getLong(sizeColumn)
+                    )
+                }
+            }
+        } catch (_: Exception) { }
+        recordings = result
+    }
+
+    private fun openRecording(uri: android.net.Uri) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "video/mp4")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try { startActivity(intent) } catch (_: Exception) { }
     }
 
     private fun requestScreenCapture() {
@@ -99,16 +152,18 @@ class MainActivity : ComponentActivity() {
 private fun RecyApp(
     recording: Boolean,
     paused: Boolean,
+    recordings: List<RecordingItem>,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onOpenRecording: (android.net.Uri) -> Unit
 ) {
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize(), color = AppBackground) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -128,20 +183,20 @@ private fun RecyApp(
                     Text("Screen recording", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     Text("Capture your screen and save it as MP4.", color = Muted, fontSize = 13.sp)
-                    Spacer(Modifier.height(26.dp))
+                    Spacer(Modifier.height(20.dp))
                     androidx.compose.foundation.layout.Box(
-                        modifier = Modifier.size(104.dp).background(Accent, CircleShape),
+                        modifier = Modifier.size(82.dp).background(Accent, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(48.dp))
+                        Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(42.dp))
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         when { !recording -> "Ready to record"; paused -> "Recording paused"; else -> "Recording in progress" },
                         color = Color.White, fontWeight = FontWeight.Medium
                     )
-                    Text("Microphone audio • 1080p source • 30 FPS target", color = Muted, fontSize = 12.sp)
-                    Spacer(Modifier.height(18.dp))
+                    Text("Microphone audio • MP4 • 30 FPS target", color = Muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(14.dp))
                     if (!recording) {
                         Button(onClick = onStart, colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
                             Text("Start recording")
@@ -157,20 +212,42 @@ private fun RecyApp(
                         }
                     }
                 }
-                Text("Your library", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Folder, contentDescription = null, tint = Accent)
-                    Column(modifier = Modifier.padding(start = 14.dp)) {
-                        Text("Recordings", color = Color.White, fontWeight = FontWeight.Medium)
-                        Text("Videos are saved in Movies/Recy.", color = Muted, fontSize = 12.sp)
+                    Text("  Recordings", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Text("${recordings.size} videos", color = Muted, fontSize = 12.sp)
+                }
+                if (recordings.isEmpty()) {
+                    Text("Your saved videos will appear here.", color = Muted, fontSize = 13.sp)
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(recordings, key = { it.uri.toString() }) { item ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(Panel, RoundedCornerShape(14.dp))
+                                    .clickable { onOpenRecording(item.uri) }
+                                    .padding(14.dp)
+                            ) {
+                                Text(item.name, color = Color.White, fontWeight = FontWeight.Medium)
+                                Text("${formatDuration(item.duration)}  •  ${formatSize(item.size)}", color = Muted, fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Text("RECY  •  Version 0.2.0", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("RECY  •  Version 0.3.0", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
+}
+
+private fun formatDuration(milliseconds: Long): String {
+    val seconds = milliseconds / 1000
+    return "%d:%02d".format(seconds / 60, seconds % 60)
+}
+
+private fun formatSize(bytes: Long): String {
+    return if (bytes >= 1024L * 1024L) "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    else "%.0f KB".format(bytes / 1024.0)
 }
