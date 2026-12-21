@@ -57,7 +57,7 @@ private val Accent = Color(0xFFFF4545)
 private val Muted = Color(0xFF9A9DA6)
 
 data class RecordingItem(val uri: android.net.Uri, val name: String, val duration: Long, val size: Long)
-data class RecorderSettings(val height: Int = 720, val fps: Int = 30, val bitrate: Int = 4, val audio: Boolean = true)
+data class RecorderSettings(val height: Int = 480, val fps: Int = 30, val bitrate: Int = 2, val audio: Boolean = true, val audioBitrate: Int = 64, val audioSampleRate: Int = 22050)
 
 class MainActivity : ComponentActivity() {
     private var recording by mutableStateOf(false)
@@ -79,6 +79,8 @@ class MainActivity : ComponentActivity() {
                 putExtra(RecordingService.EXTRA_FPS, selected.fps)
                 putExtra(RecordingService.EXTRA_BITRATE, selected.bitrate * 1_000_000)
                 putExtra(RecordingService.EXTRA_AUDIO, selected.audio)
+                putExtra(RecordingService.EXTRA_AUDIO_BITRATE, selected.audioBitrate * 1000)
+                putExtra(RecordingService.EXTRA_AUDIO_SAMPLE_RATE, selected.audioSampleRate)
             }
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
             recording = true
@@ -103,7 +105,9 @@ class MainActivity : ComponentActivity() {
             height = preferences.getInt("height", 480),
             fps = preferences.getInt("fps", 30),
             bitrate = preferences.getInt("bitrate", 2),
-            audio = preferences.getBoolean("audio", true)
+            audio = preferences.getBoolean("audio", true),
+            audioBitrate = preferences.getInt("audioBitrate", 64),
+            audioSampleRate = preferences.getInt("audioSampleRate", 22050)
         )
         setContent {
             RecyApp(
@@ -118,6 +122,8 @@ class MainActivity : ComponentActivity() {
                         .putInt("fps", updated.fps)
                         .putInt("bitrate", updated.bitrate)
                         .putBoolean("audio", updated.audio)
+                        .putInt("audioBitrate", updated.audioBitrate)
+                        .putInt("audioSampleRate", updated.audioSampleRate)
                         .apply()
                 },
                 onStart = {
@@ -299,10 +305,10 @@ private fun RecorderSettingsDialog(
         title = { Text("Recording settings") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                SettingChoice("Resolution", "${settings.height}p", listOf("480p", "720p", "1080p")) { value ->
+                SettingChoice("Resolution", "${settings.height}p", listOf("360p", "480p", "720p", "1080p")) { value ->
                     onChange(settings.copy(height = value.removeSuffix("p").toInt()))
                 }
-                SettingChoice("Frame rate", "${settings.fps} FPS", listOf("24 FPS", "30 FPS", "60 FPS")) { value ->
+                SettingChoice("Frame rate", "${settings.fps} FPS", listOf("15 FPS", "24 FPS", "30 FPS", "60 FPS")) { value ->
                     onChange(settings.copy(fps = value.substringBefore(" ").toInt()))
                 }
                 SettingChoice("Bitrate", "${settings.bitrate} Mbps", listOf("1 Mbps", "2 Mbps", "4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps")) { value ->
@@ -315,7 +321,14 @@ private fun RecorderSettingsDialog(
                     }
                     Switch(checked = settings.audio, onCheckedChange = { onChange(settings.copy(audio = it)) })
                 }
-                Text("Lower resolution, FPS and bitrate reduce file size and can make recording smoother.", color = Muted, fontSize = 12.sp)
+                SettingChoice("Audio bitrate", "${settings.audioBitrate} kbps", listOf("64 kbps", "96 kbps", "128 kbps", "192 kbps")) { value ->
+                    onChange(settings.copy(audioBitrate = value.substringBefore(" ").toInt()))
+                }
+                SettingChoice("Audio sample rate", "${settings.audioSampleRate / 1000.0} kHz", listOf("22.05 kHz", "44.1 kHz", "48.0 kHz")) { value ->
+                    val rate = when (value) { "22.05 kHz" -> 22050; "44.1 kHz" -> 44100; else -> 48000 }
+                    onChange(settings.copy(audioSampleRate = rate))
+                }
+                Text("Lower resolution, FPS, bitrate and audio quality reduce load and file size. For smoother recording, start with 360p or 480p at 15–30 FPS.", color = Muted, fontSize = 12.sp)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
