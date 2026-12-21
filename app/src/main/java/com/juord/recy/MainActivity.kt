@@ -89,17 +89,20 @@ class MainActivity : ComponentActivity() {
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted || !settings.audio) requestScreenCapture()
-        else requestScreenCapture()
+        if (!granted && settings.audio) {
+            settings = settings.copy(audio = false)
+            preferences.edit().putBoolean("audio", false).apply()
+        }
+        requestScreenCapture()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         preferences = getSharedPreferences("recy_settings", Context.MODE_PRIVATE)
         settings = RecorderSettings(
-            height = preferences.getInt("height", 720),
+            height = preferences.getInt("height", 480),
             fps = preferences.getInt("fps", 30),
-            bitrate = preferences.getInt("bitrate", 4),
+            bitrate = preferences.getInt("bitrate", 2),
             audio = preferences.getBoolean("audio", true)
         )
         setContent {
