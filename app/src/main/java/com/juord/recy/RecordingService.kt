@@ -1,0 +1,187 @@
+package com.juord.recy
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.ContentValues
+import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.MediaRecorder
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import android.provider.MediaStore
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class RecordingService : Service() {
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var recorder: MediaRecorder? = null
+    private var outputUri: Uri? = null
+    private var isPaused = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> stopRecording()
+            ACTION_PAUSE -> pauseRecording()
+            ACTION_RESUME -> resumeRecording()
+            ACTION_START -> {
+                startForeground(NOTIFICATION_ID, notification("Preparing screen recording"))
+                val code = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+                val data = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_DATA)
+                }
+                if (data == null) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                startCapture(code, data)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startCapture(resultCode: Int, data: Intent) {
+        try {
+            val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projection = manager.getMediaProjection(resultCode, data)
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+            val width = metrics.widthPixels and 1.inv()
+            val height = metrics.heightPixels and 1.inv()
+            val density = metrics.densityDpi
+
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, "RECY_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4")
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Recy")
+            }
+            outputUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("Could not create output video")
+            val descriptor = contentResolver.openFileDescriptor(outputUri!!, "w")
+                ?: error("Could not open output video")
+
+            recorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder?.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setOutputFile(descriptor.fileDescriptor)
+                setVideoSize(width.coerceAtLeast(2), height.coerceAtLeast(2))
+                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                setVideoEncodingBitRate(6_000_000)
+                setVideoFrameRate(30)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(128_000)
+                setAudioSamplingRate(44_100)
+                prepare()
+            }
+            virtualDisplay = projection?.createVirtualDisplay(
+                "RecyScreenCapture", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                recorder?.surface, null, null
+            )
+            recorder?.start()
+            updateNotification("Recording screen • Microphone on")
+            projection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopRecording()
+                }
+            }, null)
+        } catch (error: Exception) {
+            stopRecording()
+        }
+    }
+
+    private fun pauseRecording() {
+        if (Build.VERSION.SDK_INT >= 24 && !isPaused) {
+            try {
+                recorder?.pause()
+                isPaused = true
+                updateNotification("Recording paused")
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun resumeRecording() {
+        if (Build.VERSION.SDK_INT >= 24 && isPaused) {
+            try {
+                recorder?.resume()
+                isPaused = false
+                updateNotification("Recording screen • Microphone on")
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun stopRecording() {
+        try { recorder?.stop() } catch (_: Exception) { }
+        try { virtualDisplay?.release() } catch (_: Exception) { }
+        try { recorder?.reset(); recorder?.release() } catch (_: Exception) { }
+        try { projection?.stop() } catch (_: Exception) { }
+        recorder = null
+        virtualDisplay = null
+        projection = null
+        outputUri = null
+        isPaused = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun notification(message: String): Notification {
+        val channelId = "recy_recording"
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "Screen recording", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        return if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, channelId)
+                .setContentTitle("Recy").setContentText(message)
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setOngoing(true).build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setContentTitle("Recy").setContentText(message)
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setOngoing(true).build()
+        }
+    }
+
+    private fun updateNotification(message: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+    }
+
+    override fun onDestroy() {
+        if (recorder != null || projection != null) stopRecording()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START = "com.juord.recy.START"
+        const val ACTION_STOP = "com.juord.recy.STOP"
+        const val ACTION_PAUSE = "com.juord.recy.PAUSE"
+        const val ACTION_RESUME = "com.juord.recy.RESUME"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_DATA = "result_data"
+        private const val NOTIFICATION_ID = 41
+    }
+}
