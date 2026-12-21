@@ -14,6 +14,8 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.content.pm.ServiceInfo
 import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.view.WindowManager
@@ -26,6 +28,7 @@ class RecordingService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var recorder: MediaRecorder? = null
     private var outputUri: Uri? = null
+    private var outputDescriptor: ParcelFileDescriptor? = null
     private var isPaused = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -36,7 +39,11 @@ class RecordingService : Service() {
             ACTION_PAUSE -> pauseRecording()
             ACTION_RESUME -> resumeRecording()
             ACTION_START -> {
-                startForeground(NOTIFICATION_ID, notification("Preparing screen recording"))
+                if (Build.VERSION.SDK_INT >= 29) {
+                    startForeground(NOTIFICATION_ID, notification("Preparing screen recording"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification("Preparing screen recording"))
+                }
                 val code = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 val data = if (Build.VERSION.SDK_INT >= 33) {
                     intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
@@ -72,7 +79,7 @@ class RecordingService : Service() {
             }
             outputUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("Could not create output video")
-            val descriptor = contentResolver.openFileDescriptor(outputUri!!, "w")
+            outputDescriptor = contentResolver.openFileDescriptor(outputUri!!, "w")
                 ?: error("Could not open output video")
 
             recorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else {
@@ -83,7 +90,7 @@ class RecordingService : Service() {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setOutputFile(descriptor.fileDescriptor)
+                setOutputFile(outputDescriptor!!.fileDescriptor)
                 setVideoSize(width.coerceAtLeast(2), height.coerceAtLeast(2))
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 setVideoEncodingBitRate(6_000_000)
@@ -93,6 +100,11 @@ class RecordingService : Service() {
                 setAudioSamplingRate(44_100)
                 prepare()
             }
+            projection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopRecording()
+                }
+            }, null)
             virtualDisplay = projection?.createVirtualDisplay(
                 "RecyScreenCapture", width, height, density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
@@ -100,11 +112,6 @@ class RecordingService : Service() {
             )
             recorder?.start()
             updateNotification("Recording screen • Microphone on")
-            projection?.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() {
-                    stopRecording()
-                }
-            }, null)
         } catch (error: Exception) {
             stopRecording()
         }
@@ -138,6 +145,8 @@ class RecordingService : Service() {
         recorder = null
         virtualDisplay = null
         projection = null
+        try { outputDescriptor?.close() } catch (_: Exception) { }
+        outputDescriptor = null
         outputUri = null
         isPaused = false
         stopForeground(STOP_FOREGROUND_REMOVE)
