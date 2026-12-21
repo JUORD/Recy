@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -30,12 +31,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,20 +57,28 @@ private val Accent = Color(0xFFFF4545)
 private val Muted = Color(0xFF9A9DA6)
 
 data class RecordingItem(val uri: android.net.Uri, val name: String, val duration: Long, val size: Long)
+data class RecorderSettings(val height: Int = 720, val fps: Int = 30, val bitrate: Int = 4, val audio: Boolean = true)
 
 class MainActivity : ComponentActivity() {
     private var recording by mutableStateOf(false)
     private var paused by mutableStateOf(false)
     private var recordings by mutableStateOf<List<RecordingItem>>(emptyList())
+    private lateinit var preferences: SharedPreferences
+    private var settings by mutableStateOf(RecorderSettings())
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
+            val selected = settings
             val service = Intent(this, RecordingService::class.java).apply {
                 action = RecordingService.ACTION_START
                 putExtra(RecordingService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(RecordingService.EXTRA_DATA, result.data)
+                putExtra(RecordingService.EXTRA_HEIGHT, selected.height)
+                putExtra(RecordingService.EXTRA_FPS, selected.fps)
+                putExtra(RecordingService.EXTRA_BITRATE, selected.bitrate * 1_000_000)
+                putExtra(RecordingService.EXTRA_AUDIO, selected.audio)
             }
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
             recording = true
@@ -73,16 +88,39 @@ class MainActivity : ComponentActivity() {
 
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ -> requestScreenCapture() }
+    ) { granted ->
+        if (granted || !settings.audio) requestScreenCapture()
+        else requestScreenCapture()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        preferences = getSharedPreferences("recy_settings", Context.MODE_PRIVATE)
+        settings = RecorderSettings(
+            height = preferences.getInt("height", 720),
+            fps = preferences.getInt("fps", 30),
+            bitrate = preferences.getInt("bitrate", 4),
+            audio = preferences.getBoolean("audio", true)
+        )
         setContent {
             RecyApp(
                 recording = recording,
                 paused = paused,
                 recordings = recordings,
-                onStart = { audioPermission.launch(Manifest.permission.RECORD_AUDIO) },
+                settings = settings,
+                onSettingsChange = { updated ->
+                    settings = updated
+                    preferences.edit()
+                        .putInt("height", updated.height)
+                        .putInt("fps", updated.fps)
+                        .putInt("bitrate", updated.bitrate)
+                        .putBoolean("audio", updated.audio)
+                        .apply()
+                },
+                onStart = {
+                    if (settings.audio && Build.VERSION.SDK_INT >= 23) audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    else requestScreenCapture()
+                },
                 onPause = { sendRecorderAction(RecordingService.ACTION_PAUSE); paused = true },
                 onResume = { sendRecorderAction(RecordingService.ACTION_RESUME); paused = false },
                 onStop = { sendRecorderAction(RecordingService.ACTION_STOP); recording = false; paused = false },
@@ -108,10 +146,7 @@ class MainActivity : ComponentActivity() {
         val selection = if (Build.VERSION.SDK_INT >= 29) "${MediaStore.Video.Media.RELATIVE_PATH} = ?" else null
         val selectionArgs = if (Build.VERSION.SDK_INT >= 29) arrayOf("Movies/Recy/") else null
         try {
-            contentResolver.query(
-                collection, projection, selection, selectionArgs,
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
+            contentResolver.query(collection, projection, selection, selectionArgs, "${MediaStore.Video.Media.DATE_ADDED} DESC")?.use { cursor ->
                 val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
                 val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
                 val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
@@ -153,12 +188,15 @@ private fun RecyApp(
     recording: Boolean,
     paused: Boolean,
     recordings: List<RecordingItem>,
+    settings: RecorderSettings,
+    onSettingsChange: (RecorderSettings) -> Unit,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
     onOpenRecording: (android.net.Uri) -> Unit
 ) {
+    var showSettings by remember { mutableStateOf(false) }
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize(), color = AppBackground) {
             Column(
@@ -174,7 +212,12 @@ private fun RecyApp(
                         Text("RECY", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                         Text("Screen Recorder", color = Muted, fontSize = 13.sp)
                     }
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp).clickable { showSettings = true }
+                    )
                 }
                 Column(
                     modifier = Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(24.dp)).padding(20.dp),
@@ -195,7 +238,7 @@ private fun RecyApp(
                         when { !recording -> "Ready to record"; paused -> "Recording paused"; else -> "Recording in progress" },
                         color = Color.White, fontWeight = FontWeight.Medium
                     )
-                    Text("Microphone audio • MP4 • 30 FPS target", color = Muted, fontSize = 12.sp)
+                    Text("${settings.height}p • ${settings.fps} FPS • ${settings.bitrate} Mbps • ${if (settings.audio) "Microphone" else "No audio"}", color = Muted, fontSize = 12.sp)
                     Spacer(Modifier.height(14.dp))
                     if (!recording) {
                         Button(onClick = onStart, colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
@@ -203,12 +246,8 @@ private fun RecyApp(
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = if (paused) onResume else onPause) {
-                                Text(if (paused) "Resume" else "Pause")
-                            }
-                            Button(onClick = onStop, colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
-                                Text("Stop")
-                            }
+                            Button(onClick = if (paused) onResume else onPause) { Text(if (paused) "Resume" else "Pause") }
+                            Button(onClick = onStop, colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Stop") }
                         }
                     }
                 }
@@ -221,13 +260,11 @@ private fun RecyApp(
                 if (recordings.isEmpty()) {
                     Text("Your saved videos will appear here.", color = Muted, fontSize = 13.sp)
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         items(recordings, key = { it.uri.toString() }) { item ->
                             Column(
-                                modifier = Modifier.fillMaxWidth()
-                                    .background(Panel, RoundedCornerShape(14.dp))
-                                    .clickable { onOpenRecording(item.uri) }
-                                    .padding(14.dp)
+                                modifier = Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
+                                    .clickable { onOpenRecording(item.uri) }.padding(14.dp)
                             ) {
                                 Text(item.name, color = Color.White, fontWeight = FontWeight.Medium)
                                 Text("${formatDuration(item.duration)}  •  ${formatSize(item.size)}", color = Muted, fontSize = 12.sp)
@@ -235,8 +272,70 @@ private fun RecyApp(
                         }
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                Text("RECY  •  Version 0.3.0", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("RECY  •  Version 0.4.0", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+            }
+        }
+    }
+    if (showSettings) {
+        RecorderSettingsDialog(
+            settings = settings,
+            onChange = onSettingsChange,
+            onDismiss = { showSettings = false }
+        )
+    }
+}
+
+@Composable
+private fun RecorderSettingsDialog(
+    settings: RecorderSettings,
+    onChange: (RecorderSettings) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Recording settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                SettingChoice("Resolution", "${settings.height}p", listOf("480p", "720p", "1080p")) { value ->
+                    onChange(settings.copy(height = value.removeSuffix("p").toInt()))
+                }
+                SettingChoice("Frame rate", "${settings.fps} FPS", listOf("24 FPS", "30 FPS", "60 FPS")) { value ->
+                    onChange(settings.copy(fps = value.substringBefore(" ").toInt()))
+                }
+                SettingChoice("Bitrate", "${settings.bitrate} Mbps", listOf("1 Mbps", "2 Mbps", "4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps")) { value ->
+                    onChange(settings.copy(bitrate = value.substringBefore(" ").toInt()))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Microphone audio")
+                        Text("Record sound from the microphone", color = Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = settings.audio, onCheckedChange = { onChange(settings.copy(audio = it)) })
+                }
+                Text("Lower resolution, FPS and bitrate reduce file size and can make recording smoother.", color = Muted, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
+}
+
+@Composable
+private fun SettingChoice(label: String, selected: String, options: List<String>, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Text(label, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(4.dp))
+        androidx.compose.foundation.layout.Box {
+            OutlinedButton(onClick = { expanded = true }) {
+                Text(selected)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = { onSelect(option); expanded = false }
+                    )
+                }
             }
         }
     }
